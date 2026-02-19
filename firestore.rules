@@ -1,0 +1,164 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isParticipant(uid) {
+      return exists(/databases/$(database)/documents/users/$(uid));
+    }
+
+    function isAllowedUser() {
+      return isSignedIn() && isParticipant(request.auth.uid);
+    }
+
+    function challengeExists(challengeId) {
+      return exists(/databases/$(database)/documents/challenges/$(challengeId));
+    }
+
+    function challengeData(challengeId) {
+      return get(/databases/$(database)/documents/challenges/$(challengeId)).data;
+    }
+
+    function isChallengePlayer(challengeId, uid) {
+      return challengeExists(challengeId) &&
+        (uid == challengeData(challengeId).playerAId ||
+          uid == challengeData(challengeId).playerBId);
+    }
+
+    function resultDocId(challengeId, uid) {
+      return challengeId + "_" + uid;
+    }
+
+    function bothPlayersCompleted(challengeId) {
+      return challengeExists(challengeId) &&
+        exists(/databases/$(database)/documents/results/$(resultDocId(challengeId, challengeData(challengeId).playerAId))) &&
+        exists(/databases/$(database)/documents/results/$(resultDocId(challengeId, challengeData(challengeId).playerBId)));
+    }
+
+    function canReadResult(resultData) {
+      return isAllowedUser() &&
+        isChallengePlayer(resultData.challengeId, request.auth.uid) &&
+        (request.auth.uid == resultData.userId || bothPlayersCompleted(resultData.challengeId));
+    }
+
+    function validChallengeWrite(challengeId) {
+      return request.resource.data.date is string &&
+        request.resource.data.title is string &&
+        request.resource.data.problemLink is string &&
+        request.resource.data.playerAId is string &&
+        request.resource.data.playerBId is string &&
+        request.resource.data.playerAId != request.resource.data.playerBId &&
+        request.resource.data.date == challengeId &&
+        isParticipant(request.resource.data.playerAId) &&
+        isParticipant(request.resource.data.playerBId);
+    }
+
+    function validResultWrite(resultId) {
+      return request.resource.data.challengeId is string &&
+        request.resource.data.userId is string &&
+        request.resource.data.runtime is number &&
+        request.resource.data.memory is number &&
+        request.resource.data.completedAt is string &&
+        request.resource.data.userId == request.auth.uid &&
+        resultId == resultDocId(request.resource.data.challengeId, request.auth.uid) &&
+        isChallengePlayer(request.resource.data.challengeId, request.auth.uid);
+    }
+
+    function validProgressWrite(progressId) {
+      return request.resource.data.challengeId is string &&
+        request.resource.data.userId is string &&
+        request.resource.data.completedAt is string &&
+        request.resource.data.userId == request.auth.uid &&
+        progressId == resultDocId(request.resource.data.challengeId, request.auth.uid) &&
+        isChallengePlayer(request.resource.data.challengeId, request.auth.uid);
+    }
+
+    function validPathProgressWrite(progressId) {
+      return request.resource.data.pathId is string &&
+        request.resource.data.userId is string &&
+        request.resource.data.currentIndex is number &&
+        request.resource.data.completedCount is number &&
+        request.resource.data.score is number &&
+        request.resource.data.streak is number &&
+        request.resource.data.updatedAt is string &&
+        request.resource.data.userId == request.auth.uid &&
+        progressId == request.auth.uid + "_" + request.resource.data.pathId;
+    }
+
+    function validPathSubmissionWrite(submissionId) {
+      return request.resource.data.pathId is string &&
+        request.resource.data.userId is string &&
+        request.resource.data.problemIndex is number &&
+        request.resource.data.problemId is string &&
+        request.resource.data.difficulty is string &&
+        request.resource.data.runtime is number &&
+        request.resource.data.memory is number &&
+        request.resource.data.pointsAwarded is number &&
+        request.resource.data.submittedAt is string &&
+        request.resource.data.userId == request.auth.uid &&
+        submissionId.matches('^' + request.resource.data.pathId + '_[0-9]{3}_' + request.auth.uid + '$');
+    }
+
+    match /users/{uid} {
+      allow read: if isAllowedUser();
+      allow create, update: if isAllowedUser() && request.auth.uid == uid;
+      allow delete: if false;
+    }
+
+    match /challenges/{challengeId} {
+      allow read: if isAllowedUser();
+      allow create, update: if isAllowedUser() && validChallengeWrite(challengeId);
+      allow delete: if false;
+    }
+
+    match /results/{resultId} {
+      allow read: if canReadResult(resource.data);
+      allow create, update: if isAllowedUser() && validResultWrite(resultId);
+      allow delete: if false;
+    }
+
+    match /progress/{progressId} {
+      allow read: if isAllowedUser() && isChallengePlayer(resource.data.challengeId, request.auth.uid);
+      allow create, update: if isAllowedUser() && validProgressWrite(progressId);
+      allow delete: if false;
+    }
+
+    match /learningPaths/{pathId} {
+      allow read: if isAllowedUser();
+      allow create, update: if isAllowedUser();
+      allow delete: if false;
+    }
+
+    match /pathProblems/{problemId} {
+      allow read: if isAllowedUser();
+      allow create, update: if isAllowedUser();
+      allow delete: if false;
+    }
+
+    match /pathProgress/{progressId} {
+      allow read: if isAllowedUser();
+      allow create, update: if isAllowedUser() && validPathProgressWrite(progressId);
+      allow delete: if false;
+    }
+
+    match /pathSubmissions/{submissionId} {
+      allow read: if isAllowedUser();
+      allow create, update: if isAllowedUser() && validPathSubmissionWrite(submissionId);
+      allow delete: if false;
+    }
+
+    match /pathComments/{threadId}/messages/{messageId} {
+      allow read: if isAllowedUser();
+      allow create: if isAllowedUser() &&
+        request.resource.data.pathId is string &&
+        request.resource.data.problemIndex is number &&
+        request.resource.data.userId is string &&
+        request.resource.data.text is string &&
+        request.resource.data.createdAt is string &&
+        request.resource.data.userId == request.auth.uid;
+      allow update, delete: if false;
+    }
+  }
+}
